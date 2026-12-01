@@ -77,6 +77,7 @@ PowerShell 5.1 把变量当原生参数传给 `bsk.exe` 时不转义字符串里
 - `paths.log`：逐条流水（成功/跳过/失败/封禁信号）
 - `paths.health`：本次运行的 JSON 汇总（尝试/成功/跳过/失败/停止原因/daemon 重建次数）
 - `paths.applied`：结构化投递记录（追加写）
+- `paths.jdBlocked`：被 JD 方向规则排除的岗位（追加写 ndjson，便于后续调规则）
 - `paths.done`：已处理队列 id
 
 **注意**：脚本自报的「成功」只代表页面回执出现成功信号，**不等于平台侧真的落库**。

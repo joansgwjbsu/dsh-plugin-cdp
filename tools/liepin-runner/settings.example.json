@@ -18,6 +18,7 @@
     "flowScript": "lp-ext-one.js",
     "accountCheckScript": "lp-account-check.js",
     "violations": "violations.ndjson",
+    "jdBlocked": "liepin-jd-blocked.ndjson",
     "platformGuardScript": "platform-guard.ps1",
     "runnerLibrary": "runner-lib.ps1",
     "blockedCompaniesLibrary": "blocked-companies.ps1"

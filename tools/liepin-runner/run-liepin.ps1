@@ -126,6 +126,23 @@ function Release-LiepinRunLock {
 # 掉了就拉起 + 重建会话，不让整场就此结束。
 $daemonLog = { param($m) Log $m }
 
+# 2026-11-30：bsk 0.4.1 + 扩展 0.5.0 下 `bsk tab close` 是受控动作，必须先用 cooperate sync
+# 拿 context 再带 --context 关；不带 context 会报 "shared page control or observation changed …
+# requires the context returned by the latest cooperate sync"。旧代码把错误 catch 掉，
+# 表现为「每个岗位都关了、定期回收也打印关闭 N 个」，实际一个都没关（Agent Window 堆了 19 个标签）。
+function Close-BskTab([string]$sess, [long]$tabId) {
+  if (-not $sess -or -not $tabId) { return $false }
+  try {
+    $sy = Invoke-Bsk @('cooperate','sync','--session',$sess,'--tab-id',"$tabId",'--policy','strict','--json') 25
+    $sj = $null; try { $sj = $sy.out | ConvertFrom-Json } catch {}
+    if ($sj -and $sj.context_id) {
+      $r = Invoke-Bsk @('tab','close','--session',$sess,'--context',$sj.context_id,"$tabId") 25
+      if ($r.ok) { return $true }
+    }
+    $r2 = Invoke-Bsk @('tab','close','--session',$sess,"$tabId") 25
+    return [bool]$r2.ok
+  } catch { return $false }
+}
 function Test-Ready {
   $p = Test-BskDaemon
   if ($p.Alive) { return $p.Status }
@@ -158,7 +175,7 @@ if ($st -and $st.daemon_version -and (-not $st.browsers -or $st.browsers.Count -
 
 $ready = $true
 # 选浏览器：settings.json 的 browserSkill.instanceId 优先。
-# 2026-11-13：受控 Chrome 也装了 BrowserSkill 扩展（instance 38985223 / ext 0.5.0），
+# 2026-11-13：受控 Chrome 也装了 BrowserSkill 扩展，
 # 于是可能同时有「用户自己的 Chrome」和「受控 Chrome」连着 daemon。
 # 原来取 browsers[0]，谁排前面用谁 —— 会出现「以为在受控 profile 里跑，其实在你窗口里」的错位。
 # 钉死实例后，指定实例没连上就明确失败，不静默改用别的浏览器。
@@ -484,6 +501,25 @@ try {
           break
         }
 
+        # 2026-11-18：实测反复出现「No observable document in this tab」——daemon 活着，
+        # 但新建的标签没有可观察文档（浏览器侧渲染/扩展状态坏了）。原先只等 3 秒就重试，
+        # 三条连败直接收场：11-17 下午少了 20 分钟，11-18 上午只投 11 条就停在 10:42。
+        # 这里在计数之前先回收一遍残留标签并多等一会儿，给浏览器一个恢复窗口。
+        if ($detail -match 'No observable document') {
+          try {
+            $tlC = Invoke-Bsk @('tab','list','--session',$session,'--json') 15
+            $tjC = $null; try { $tjC = $tlC.out | ConvertFrom-Json } catch {}
+            if ($tjC -and $tjC.tabs) {
+              $staleC = @($tjC.tabs | Where-Object { $_.scope -eq 'agent' -and ([string]$_.url -match 'liepin\.com|about:blank') })
+              if ($staleC.Count -gt 0) {
+                Log "  建标签异常，先回收 $($staleC.Count) 个残留标签"
+                foreach ($stC in $staleC) { try { [void](Close-BskTab $session ([long]$stC.tab_id)) } catch {} }
+              }
+            }
+          } catch {}
+          Start-Sleep -Seconds 8
+        }
+
         $fail++; $consecFail++
         $health.attempts += [ordered]@{ jobId = "$jobId"; stage = 'tab_create_failed'; error = $detail; at = (Get-Date -Format 's') }
         Log "  建标签失败（$detail；连续失败=$consecFail）"
@@ -562,6 +598,14 @@ try {
           'city'    { $skip++; $consecFail = 0; Log "  skip 城市不符（$ci）" }
           'salary'  { $skip++; $consecFail = 0; Log "  skip 薪资上限不够（$sa，城市 $ci）" }
           'paused'  { $skip++; $consecFail = 0; Log '  skip 已暂停招聘' }
+          'jdbad'   {
+            $skip++; $consecFail = 0
+            Log "  skip JD 方向排除（$($res.reason)）"
+            try {
+              $jrec = [ordered]@{ ts = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss'); platform = 'liepin'; jobId = "$jobId"; title = "$($res.title)"; company = $co; reason = "$($res.reason)"; jd = "$($res.jd)" }
+              [System.IO.File]::AppendAllText((Resolve-DataPath 'jdBlocked'), (($jrec | ConvertTo-Json -Compress) + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+            } catch {}
+          }
           'nochat'  { $fail++; $consecFail++; Log '  未找到聊一聊按钮' }
           default   { $fail++; $consecFail++; Log "  未成功（$stage：$($res.reason)）" }
         }
@@ -570,7 +614,7 @@ try {
         # （2026-11-02 踩过：一次求值全失败，把 17 个岗位一次性标记成已完成，队列被清空）。
         # 2026-11-11 修正：risk（封禁/风控信号）**不能**算结论明确 —— 它只说明"这一刻不能投"，
         # 那条岗位根本没投出去，写 done 等于永久丢弃（当天 1986599575 就这样被吞掉，需手动捞回）。
-        $conclusive = $stage -in @('applied', 'company', 'blockedCompany', 'city', 'salary', 'paused')
+        $conclusive = $stage -in @('applied', 'company', 'blockedCompany', 'city', 'salary', 'paused', 'jdbad')
         if ($conclusive) {
           [System.IO.File]::AppendAllText($doneFile, "$jobId`n", (New-Object System.Text.UTF8Encoding($false)))
         } else {
@@ -595,8 +639,29 @@ try {
       }
     }
     finally {
-      if ($tabId) { try { [void](& bsk tab close --session $session $tabId 2>&1) } catch {} }
+      if ($tabId) { try { [void](Close-BskTab $session ([long]$tabId)) } catch {} }
     }
+
+    # 2026-11-17：定期回收残留标签。
+    # 实测跑到后段会累积 40-50 个猎聘标签（收尾日志「关闭 54 个残留标签」），浏览器负载上来后
+    # `bsk tab create` 连续失败，整场被 three_consecutive_tab_create_failures 提前掐断
+    #（11-17 下午场就这样少了 20 分钟）。每 10 个候选回收一次，只动 scope=agent 的标签，
+    # 用户自己 scope=user 的一个都不碰；回收失败不影响投递。
+    $script:lpIterCount = 1 + [int]$script:lpIterCount
+    if (($script:lpIterCount % 10) -eq 0) {
+      try {
+        $tlSweep = Invoke-Bsk @('tab','list','--session',$session,'--json') 20
+        $tjSweep = $null; try { $tjSweep = $tlSweep.out | ConvertFrom-Json } catch {}
+        if ($tjSweep -and $tjSweep.tabs) {
+          $stale = @($tjSweep.tabs | Where-Object { $_.scope -eq 'agent' -and ([string]$_.url -match 'liepin\.com') })
+          if ($stale.Count -gt 3) {
+            Log "  定期回收：关闭 $($stale.Count) 个残留标签（scope=agent）"
+            foreach ($st in $stale) { try { [void](Close-BskTab $session ([long]$st.tab_id)) } catch {} }
+          }
+        }
+      } catch {}
+    }
+
     # 2026-11-03：节奏从「3-8 秒」改成「60-180 秒」。
     # 实测 7 条 / 2分33秒（约 3 条/分钟）就触发了猎聘验证码；
     # CDP 通道一直是 60-180 秒的温和模式，从没在早场撞过验证码。
@@ -618,7 +683,7 @@ finally {
         }
         if ($leftovers.Count -gt 0) {
           Log "  收尾：关闭 $($leftovers.Count) 个残留标签（scope=agent）"
-          foreach ($t in $leftovers) { try { [void](& bsk tab close --session $session $t.tab_id 2>&1) } catch {} }
+          foreach ($t in $leftovers) { try { [void](Close-BskTab $session ([long]$t.tab_id)) } catch {} }
         }
       } catch {}
     }
