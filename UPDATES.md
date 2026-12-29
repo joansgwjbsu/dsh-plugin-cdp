@@ -2,6 +2,35 @@
 
 ---
 
+# 未发布：Chrome 路径跨平台探测 + 启动失败不再崩宿主（issue #1）
+
+> 插件版本不变：仍是 `0.3.0`
+
+## 修了什么
+
+- `defaultChromePath()` 原先只探测 3 条 Windows 路径，循环结束后仍 `return candidates[0]`，
+      macOS / Linux 上恒返回 `C:\Program Files\Google\Chrome\Application\chrome.exe`。
+- `launch()` 里 `spawn(this.chromePath, ...)` 没有 `error` 监听，可执行文件不存在时
+      ENOENT 成为未捕获异常，把整个 DSH 宿主进程带走（issue 附的宿主日志
+      `dsh: fatal uncaught exception: Error: spawn C:\Program Files\Google\Chrome\Application\chrome.exe ENOENT`）。
+- `lib/prefs.mjs` 的 `BROWSER_CHOICES[].exe` 同样只有 Windows 路径，macOS 上偏好里选的浏览器落空。
+
+## 改成什么
+
+- 新增 `lib/chrome-path.mjs`：`chromeCandidates(platform, env)` 按 win32/darwin/linux 分流，
+      `resolveChromePath({ platform, env, exists })` 探测不到时返回 `""`（不再回退到不存在的路径）。
+- `lib/prefs.mjs`：`BROWSER_CHOICES` 的 `exe` 改为按平台取候选（chrome/edge 各含 win32/darwin/linux），
+      `browserCandidates()` 签名与调用点不变。
+- `lib/index.mjs`：`defaultChromePath()` 委托给 `resolveChromePath()`；
+      `launch()` 在 spawn 前校验路径存在并抛可读错误，spawn 后挂 `child.on("error", ...)` 吞掉未捕获异常。
+- 新增 `lib/chrome-path.test.mjs`（4 个用例）并接入 `run-all-tests.mjs`。
+
+## 测试
+
+`node run-all-tests.mjs --quick` → jobs 27 / report 28 / plugin 1 / supervisor 1 / match 11 / chrome-path 4，全部通过。
+
+---
+
 # 0.3.0 适配 DSH 0.2.1-rc.5（2026-10-31）
 
 > 插件版本不变：仍是 `0.3.0`（尚未打 tag / 打包发布）

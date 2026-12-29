@@ -21,6 +21,7 @@ const files = [
   'plugin.test.mjs',
   'supervisor.test.mjs',
   'match.test.mjs',
+  'chrome-path.test.mjs',
 ];
 
 const results = [];
